@@ -147,6 +147,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "media/player/media_player_instance.h"
 #include "core/application.h"
 #include "apiwrap.h"
+#include "ayu/ayu_autoreply.h"
 #include "base/qthelp_regex.h"
 #include "ui/boxes/report_box_graphics.h"
 #include "ui/chat/pinned_bar.h"
@@ -1669,23 +1670,17 @@ void HistoryWidget::initFieldAutocomplete() {
 		return;
 	}
 	const auto processShortcut = [=](QString shortcut) {
-		if (!_peer) {
+		if (!_peer || !_history) {
 			return;
 		}
-		const auto messages = &_peer->owner().shortcutMessages();
-		const auto shortcutId = messages->lookupShortcutId(shortcut);
 		if (shortcut.isEmpty()) {
 			controller()->showSettings(Settings::QuickRepliesId());
-		} else if (!_peer->session().premium()) {
-			ShowPremiumPreviewToBuy(
-				controller(),
-				PremiumFeature::QuickReplies);
-		} else if (shortcutId) {
-			session().api().sendShortcutMessages(_peer, shortcutId);
-			session().api().finishForwarding(prepareSendAction({}));
-			setFieldText(_field->getTextWithTagsPart(
-				_field->textCursor().position()));
+			return;
 		}
+		AyuAutoReply::sendQuickReply(&session(), _history, shortcut);
+		session().api().finishForwarding(prepareSendAction({}));
+		setFieldText(_field->getTextWithTagsPart(
+			_field->textCursor().position()));
 	};
 	ChatHelpers::InitFieldAutocomplete(_autocomplete, {
 		.parent = this,
@@ -4881,6 +4876,30 @@ void HistoryWidget::send(Api::SendOptions options) {
 
 	if (!options.scheduled) {
 		_cornerButtons.clearReplyReturns();
+		if (_peer && _peer->isUser() && !_peer->asUser()->isBot()) {
+			const auto trimmed = _field->getTextWithTags().text.trimmed();
+			if ((trimmed.startsWith(u'.') || trimmed.startsWith(u'/'))
+				&& trimmed.size() > 1) {
+				const auto candidate = trimmed.mid(1);
+				const auto hasSpace = std::any_of(
+					candidate.begin(),
+					candidate.end(),
+					[](QChar ch) { return ch.isSpace(); });
+				if (!hasSpace
+					&& AyuAutoReply::hasKnownQuickReply(&session(), candidate)) {
+					AyuAutoReply::sendQuickReply(&session(), _history, candidate);
+					session().api().finishForwarding(prepareSendAction({}));
+					clearFieldText();
+					if (_preview) {
+						_preview->apply({ .removed = true });
+					}
+					saveDraftWithTextNow();
+					hideSelectorControlsAnimated();
+					setInnerFocus();
+					return;
+				}
+			}
+		}
 	}
 
 	auto message = Api::MessageToSend(prepareSendAction(options));

@@ -79,6 +79,9 @@ public:
 	void setBoundings(QRect boundings);
 
 	[[nodiscard]] const QString &filter() const;
+	[[nodiscard]] QChar commandPrefix() const {
+		return _commandPrefix;
+	}
 	[[nodiscard]] ChatData *chat() const;
 	[[nodiscard]] ChannelData *channel() const;
 	[[nodiscard]] UserData *user() const;
@@ -191,6 +194,7 @@ private:
 	EmojiPtr _emoji;
 	uint64 _stickersSeed = 0;
 	Type _type = Type::Mentions;
+	QChar _commandPrefix = '/';
 	QString _filter;
 	QRect _boundings;
 	bool _addInlineBots;

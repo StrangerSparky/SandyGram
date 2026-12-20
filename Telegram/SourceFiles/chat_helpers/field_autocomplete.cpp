@@ -55,6 +55,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include <QtWidgets/QApplication>
 
 // AyuGram includes
+#include "ayu/ayu_autoreply.h"
 #include "ayu/ayu_settings.h"
 
 
@@ -346,6 +347,7 @@ void FieldAutocomplete::showFiltered(
 
 	query = query.toLower();
 	auto type = Type::Stickers;
+	auto prefix = QChar('/');
 	auto plainQuery = QStringView(query);
 	switch (query.at(0).unicode()) {
 	case '@':
@@ -357,13 +359,18 @@ void FieldAutocomplete::showFiltered(
 		plainQuery = base::StringViewMid(query, 1);
 		break;
 	case '/':
+	case '.':
 		type = Type::BotCommands;
+		prefix = query.at(0);
 		plainQuery = base::StringViewMid(query, 1);
 		break;
 	}
-	const auto resetScroll = (_type != type || _filter != plainQuery);
+	const auto resetScroll = (_type != type
+		|| _filter != plainQuery
+		|| _commandPrefix != prefix);
 	if (resetScroll) {
 		_type = type;
+		_commandPrefix = prefix;
 		_filter = TextUtilities::RemoveAccents(plainQuery.toString());
 	}
 	_addInlineBots = addInlineBots;
@@ -568,49 +575,51 @@ void FieldAutocomplete::updateFiltered(bool resetScroll) {
 			not_null<UserData*>,
 			not_null<const std::vector<Data::BotCommand>*>> bots;
 		int32 cnt = 0;
-		if (_chat) {
-			if (_chat->noParticipantInfo()) {
-				_chat->session().api().requestFullPeer(_chat);
-			} else if (!_chat->participants.empty()) {
-				const auto &commands = _chat->botCommands();
-				for (const auto &user : _chat->participants) {
-					if (!user->isBot()) {
-						continue;
-					}
-					const auto i = commands.find(peerToUser(user->id));
-					if (i != end(commands)) {
-						bots.emplace(user, &i->second);
-						cnt += i->second.size();
+		if (_commandPrefix != '.') {
+			if (_chat) {
+				if (_chat->noParticipantInfo()) {
+					_chat->session().api().requestFullPeer(_chat);
+				} else if (!_chat->participants.empty()) {
+					const auto &commands = _chat->botCommands();
+					for (const auto &user : _chat->participants) {
+						if (!user->isBot()) {
+							continue;
+						}
+						const auto i = commands.find(peerToUser(user->id));
+						if (i != end(commands)) {
+							bots.emplace(user, &i->second);
+							cnt += i->second.size();
+						}
 					}
 				}
-			}
-		} else if (_user && _user->isBot()) {
-			if (!_user->botInfo->inited) {
-				_user->session().api().requestFullPeer(_user);
-			}
-			cnt = _user->botInfo->commands.size();
-			bots.emplace(_user, &_user->botInfo->commands);
-		} else if (_channel && _channel->isMegagroup()) {
-			if (_channel->mgInfo->bots.empty()) {
-				if (!_channel->mgInfo->botStatus) {
-					_channel->session().api().chatParticipants().requestBots(
-						_channel);
+			} else if (_user && _user->isBot()) {
+				if (!_user->botInfo->inited) {
+					_user->session().api().requestFullPeer(_user);
 				}
-			} else {
-				const auto &commands = _channel->mgInfo->botCommands();
-				for (const auto &user : _channel->mgInfo->bots) {
-					if (!user->isBot()) {
-						continue;
+				cnt = _user->botInfo->commands.size();
+				bots.emplace(_user, &_user->botInfo->commands);
+			} else if (_channel && _channel->isMegagroup()) {
+				if (_channel->mgInfo->bots.empty()) {
+					if (!_channel->mgInfo->botStatus) {
+						_channel->session().api().chatParticipants().requestBots(
+							_channel);
 					}
-					const auto i = commands.find(peerToUser(user->id));
-					if (i != end(commands)) {
-						bots.emplace(user, &i->second);
-						cnt += i->second.size();
+				} else {
+					const auto &commands = _channel->mgInfo->botCommands();
+					for (const auto &user : _channel->mgInfo->bots) {
+						if (!user->isBot()) {
+							continue;
+						}
+						const auto i = commands.find(peerToUser(user->id));
+						if (i != end(commands)) {
+							bots.emplace(user, &i->second);
+							cnt += i->second.size();
+						}
 					}
 				}
 			}
 		}
-		if (cnt) {
+		if (_commandPrefix != '.' && cnt) {
 			const auto make = [&](
 					not_null<UserData*> user,
 					const Data::BotCommand &command) {
@@ -666,8 +675,12 @@ void FieldAutocomplete::updateFiltered(bool resetScroll) {
 		const auto shortcuts = (_user && !_user->isBot())
 			? _user->owner().shortcutMessages().shortcuts().list
 			: base::flat_map<BusinessShortcutId, Data::Shortcut>();
-		if (!hasUsername && brows.empty() && !shortcuts.empty()) {
+		const auto savedShortcutNames = (_user && !_user->isBot())
+			? AyuAutoReply::knownSavedShortcutNames(&_user->session())
+			: QStringList();
+		if (!hasUsername && brows.empty() && _user && !_user->isBot()) {
 			const auto self = _user->session().user();
+			QStringList addedLowerNames;
 			for (const auto &[id, shortcut] : shortcuts) {
 				if (shortcut.count < 1) {
 					continue;
@@ -676,6 +689,7 @@ void FieldAutocomplete::updateFiltered(bool resetScroll) {
 						continue;
 					}
 				}
+				addedLowerNames.push_back(shortcut.name.toLower());
 				brows.push_back(BotCommandRow{
 					self,
 					shortcut.name,
@@ -683,7 +697,24 @@ void FieldAutocomplete::updateFiltered(bool resetScroll) {
 					self->activeUserpicView()
 				});
 			}
-			if (!brows.empty()) {
+			for (const auto &savedName : savedShortcutNames) {
+				const auto lower = savedName.toLower();
+				if (addedLowerNames.contains(lower)) {
+					continue;
+				}
+				if (!listAllSuggestions
+					&& !savedName.startsWith(_filter, Qt::CaseInsensitive)) {
+					continue;
+				}
+				addedLowerNames.push_back(lower);
+				brows.push_back(BotCommandRow{
+					self,
+					savedName,
+					QString(),
+					self->activeUserpicView()
+				});
+			}
+			if (!brows.empty() || listAllSuggestions) {
 				brows.insert(begin(brows), BotCommandRow{ self }); // Edit.
 			}
 		}
@@ -1145,7 +1176,9 @@ void FieldAutocomplete::Inner::paintEvent(QPaintEvent *e) {
 				user->loadUserpic();
 				user->paintUserpicLeft(p, row.userpic, st::mentionPadding.left(), i * st::mentionHeight + st::mentionPadding.top(), width(), st::mentionPhotoSize);
 
-				auto commandText = '/' + toHighlight;
+				auto commandText = ((user->isSelf() && _parent->commandPrefix() == '.')
+					? QChar('.')
+					: QChar('/')) + toHighlight;
 
 				p.setPen(selected ? st::mentionNameFgOver : st::mentionNameFg);
 				p.setFont(st::semiboldFont);
@@ -1312,7 +1345,11 @@ bool FieldAutocomplete::Inner::chooseAtIndex(
 			const auto insertUsername = (botStatus == 0
 				|| botStatus == 2
 				|| _parent->filter().indexOf('@') > 0);
-			const auto commandString = QString("/%1%2").arg(
+			const auto prefix = (user->isSelf() && _parent->commandPrefix() == '.')
+				? QChar('.')
+				: QChar('/');
+			const auto commandString = QString("%1%2%3").arg(
+				prefix).arg(
 				command,
 				insertUsername ? ('@' + PrimaryUsername(user)) : QString());
 			_botCommandChosen.fire({ user, commandString, method });
@@ -1751,13 +1788,27 @@ void InitFieldAutocomplete(
 		} else if (parsed.query[0] == '@'
 			&& cRecentInlineBots().isEmpty()) {
 			peer->session().local().readRecentHashtagsAndBots();
-		} else if (parsed.query[0] == '/'
-			&& peer->isUser()
-			&& !peer->asUser()->isBot()
-			&& (!shortcutMessages
-				|| shortcutMessages->shortcuts().list.empty()
-				|| peer->starsPerMessageChecked() != 0)) {
-			parsed = {};
+		} else if (parsed.query[0] == '/' || parsed.query[0] == '.') {
+			const auto hasAnyShortcuts = (shortcutMessages
+					&& !shortcutMessages->shortcuts().list.empty())
+				|| !AyuAutoReply::knownSavedShortcutNames(&peer->session()).empty();
+			if (parsed.query[0] == '.') {
+				if (!processShortcut
+					|| !peer->isUser()
+					|| peer->asUser()->isBot()
+					|| peer->starsPerMessageChecked() != 0
+					|| (!hasAnyShortcuts && parsed.query.size() > 1)) {
+					parsed = {};
+				}
+			} else {
+				if (peer->isUser()
+					&& !peer->asUser()->isBot()
+					&& (!processShortcut
+						|| peer->starsPerMessageChecked() != 0
+						|| (!hasAnyShortcuts && parsed.query.size() > 1))) {
+					parsed = {};
+				}
+			}
 		}
 		raw->showFiltered(peer, parsed.query, parsed.fromStart);
 	};
@@ -1819,6 +1870,9 @@ void InitFieldAutocomplete(
 		shortcutMessages->shortcutsChanged(
 		) | rpl::on_next(check, raw->lifetime());
 	}
+	AyuAutoReply::savedQuickRepliesChanged(
+		&peer->session()
+	) | rpl::on_next(check, raw->lifetime());
 
 	raw->setSendMenuDetails(std::move(descriptor.sendMenuDetails));
 	raw->hideFast();

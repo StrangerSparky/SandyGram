@@ -148,6 +148,17 @@ public:
 	// When empty, global autoReplyEnabled applies to all accounts (backward compat).
 	QString autoReplyEnabledAccounts;
 
+	// No-Reply Timeout Follow-up: sends a shortcut if the other person
+	// doesn't reply within the configured timeout after our last outgoing message.
+	bool autoReplyNoReplyEnabled;
+	int autoReplyNoReplyTimeoutMinutes;
+	QString autoReplyNoReplyShortcut;
+	bool autoReplyNoReplyOncePerPeer;
+
+	// Per-account AutoReply settings: JSON object mapping session uniqueId ->
+	// AutoReplyAccountConfig JSON object.
+	QString autoReplyPerAccountSettings;
+
 	bool showGhostToggleInTray;
 	bool showStreamerToggleInTray;
 
@@ -271,8 +282,54 @@ void set_autoReplyFirstMessageEnabled(bool val);
 void set_autoReplyFirstMessage(const QString &val);
 void set_autoReplyRules(const QString &val);
 
-// Per-account auto-reply: query and toggle for a specific session.
-// When per-account map is empty, falls back to global autoReplyEnabled.
+void set_autoReplyNoReplyEnabled(bool val);
+void set_autoReplyNoReplyTimeoutMinutes(int val);
+void set_autoReplyNoReplyShortcut(const QString &val);
+void set_autoReplyNoReplyOncePerPeer(bool val);
+
+// Per-account auto-reply configuration snapshot.
+// All AutoReply toggles, shortcuts, rules, delays, first-message and no-reply
+// follow-up settings are stored independently per account session.
+struct AutoReplyAccountConfig {
+	bool enabled = false;
+	QString message;
+	QString messages;
+	bool firstMessageEnabled = false;
+	QString firstMessage;
+	bool simulateTyping = true;
+	int typingDelayMs = 2000;
+	int sendingDelayMs = 1000;
+	QString rules;
+	bool triggerWordsOnly = false;
+	QString triggerWords;
+	bool noReplyEnabled = false;
+	int noReplyTimeoutMinutes = 5;
+	QString noReplyShortcut;
+	bool noReplyOncePerPeer = true;
+};
+
+NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE_WITH_DEFAULT(
+	AutoReplyAccountConfig,
+	enabled,
+	message,
+	messages,
+	firstMessageEnabled,
+	firstMessage,
+	simulateTyping,
+	typingDelayMs,
+	sendingDelayMs,
+	rules,
+	triggerWordsOnly,
+	triggerWords,
+	noReplyEnabled,
+	noReplyTimeoutMinutes,
+	noReplyShortcut,
+	noReplyOncePerPeer)
+
+// Per-account auto-reply: query and update for a specific session.
+// When a session has no per-account entry yet, falls back to legacy global values.
+[[nodiscard]] AutoReplyAccountConfig getAutoReplyConfigForSession(std::uint64_t sessionId);
+void setAutoReplyConfigForSession(std::uint64_t sessionId, const AutoReplyAccountConfig &config);
 [[nodiscard]] bool isAutoReplyActiveForSession(std::uint64_t sessionId);
 void setAutoReplyEnabledForSession(std::uint64_t sessionId, bool enabled);
 
@@ -381,6 +438,11 @@ inline void to_json(nlohmann::json &nlohmann_json_j, const AyuGramSettings &nloh
 	NLOHMANN_JSON_TO(autoReplyFirstMessage)
 	NLOHMANN_JSON_TO(autoReplyRules)
 	NLOHMANN_JSON_TO(autoReplyEnabledAccounts)
+	NLOHMANN_JSON_TO(autoReplyNoReplyEnabled)
+	NLOHMANN_JSON_TO(autoReplyNoReplyTimeoutMinutes)
+	NLOHMANN_JSON_TO(autoReplyNoReplyShortcut)
+	NLOHMANN_JSON_TO(autoReplyNoReplyOncePerPeer)
+	NLOHMANN_JSON_TO(autoReplyPerAccountSettings)
 	NLOHMANN_JSON_TO(showGhostToggleInTray)
 	NLOHMANN_JSON_TO(showStreamerToggleInTray)
 	NLOHMANN_JSON_TO(monoFont)
@@ -482,6 +544,11 @@ inline void from_json(const nlohmann::json &nlohmann_json_j, AyuGramSettings &nl
 	NLOHMANN_JSON_FROM_WITH_DEFAULT(autoReplyFirstMessage)
 	NLOHMANN_JSON_FROM_WITH_DEFAULT(autoReplyRules)
 	NLOHMANN_JSON_FROM_WITH_DEFAULT(autoReplyEnabledAccounts)
+	NLOHMANN_JSON_FROM_WITH_DEFAULT(autoReplyNoReplyEnabled)
+	NLOHMANN_JSON_FROM_WITH_DEFAULT(autoReplyNoReplyTimeoutMinutes)
+	NLOHMANN_JSON_FROM_WITH_DEFAULT(autoReplyNoReplyShortcut)
+	NLOHMANN_JSON_FROM_WITH_DEFAULT(autoReplyNoReplyOncePerPeer)
+	NLOHMANN_JSON_FROM_WITH_DEFAULT(autoReplyPerAccountSettings)
 	NLOHMANN_JSON_FROM_WITH_DEFAULT(showGhostToggleInTray)
 	NLOHMANN_JSON_FROM_WITH_DEFAULT(showStreamerToggleInTray)
 	NLOHMANN_JSON_FROM_WITH_DEFAULT(monoFont)

@@ -16,6 +16,7 @@
 #include "rpl/variable.h"
 
 #include <fstream>
+#include <unordered_map>
 
 #include "ayu_worker.h"
 #include "features/translator/ayu_translator.h"
@@ -48,6 +49,8 @@ rpl::event_stream<> filtersUpdateReactive; // triggered on adding / editing filt
 rpl::event_stream<> historyUpdateReactive;
 
 rpl::lifetime lifetime = rpl::lifetime();
+
+std::unordered_map<std::uint64_t, AutoReplyAccountConfig> autoReplyConfigCache;
 
 bool ghostModeEnabled_util(const AyuGramSettings &settingsUtil) {
 	return
@@ -160,6 +163,7 @@ std::string getSettingsPath() {
 }
 
 void load() {
+	autoReplyConfigCache.clear();
 	std::ifstream file(getSettingsPath());
 	if (!file.good()) {
 		return;
@@ -206,6 +210,7 @@ void save() {
 }
 
 void reset() {
+	autoReplyConfigCache.clear();
 	lifetime.destroy();
 	lifetime = rpl::lifetime();
 	settings = std::nullopt;
@@ -319,6 +324,12 @@ AyuGramSettings::AyuGramSettings() {
 	autoReplyFirstMessage = "";
 	autoReplyRules = "";
 	autoReplyEnabledAccounts = "";
+
+	autoReplyNoReplyEnabled = false;
+	autoReplyNoReplyTimeoutMinutes = 5;
+	autoReplyNoReplyShortcut = "";
+	autoReplyNoReplyOncePerPeer = true;
+	autoReplyPerAccountSettings = "";
 
 	showGhostToggleInTray = true;
 	showStreamerToggleInTray = false;
@@ -702,15 +713,29 @@ void set_autoReplyRules(const QString &val) {
 	settings->autoReplyRules = val;
 }
 
-bool isAutoReplyActiveForSession(std::uint64_t sessionId) {
-	if (!settings->autoReplyEnabled) {
+void set_autoReplyNoReplyEnabled(bool val) {
+	settings->autoReplyNoReplyEnabled = val;
+}
+
+void set_autoReplyNoReplyTimeoutMinutes(int val) {
+	settings->autoReplyNoReplyTimeoutMinutes = val;
+}
+
+void set_autoReplyNoReplyShortcut(const QString &val) {
+	settings->autoReplyNoReplyShortcut = val;
+}
+
+void set_autoReplyNoReplyOncePerPeer(bool val) {
+	settings->autoReplyNoReplyOncePerPeer = val;
+}
+
+bool legacyAutoReplyActiveForSession(std::uint64_t sessionId) {
+	if (!settings) {
 		return false;
 	}
 	if (settings->autoReplyEnabledAccounts.isEmpty()) {
-		return true;
+		return settings->autoReplyEnabled;
 	}
-	// Parse the JSON map: {"sessionId1":true, "sessionId2":false}
-	// Accounts not listed fall back to the global autoReplyEnabled toggle.
 	try {
 		const auto json = nlohmann::json::parse(
 			settings->autoReplyEnabledAccounts.toStdString());
@@ -718,32 +743,118 @@ bool isAutoReplyActiveForSession(std::uint64_t sessionId) {
 		if (json.contains(key) && json[key].is_boolean()) {
 			return json[key].get<bool>();
 		}
-		return settings->autoReplyEnabled;
 	} catch (...) {
-		return settings->autoReplyEnabled;
 	}
+	return settings->autoReplyEnabled;
 }
 
-void setAutoReplyEnabledForSession(std::uint64_t sessionId, bool enabled) {
+AutoReplyAccountConfig legacyGlobalAutoReplyConfig(std::uint64_t sessionId) {
+	AutoReplyAccountConfig cfg;
+	if (!settings) {
+		return cfg;
+	}
+	cfg.enabled = legacyAutoReplyActiveForSession(sessionId);
+	cfg.message = settings->autoReplyMessage;
+	cfg.messages = settings->autoReplyMessages;
+	cfg.firstMessageEnabled = settings->autoReplyFirstMessageEnabled;
+	cfg.firstMessage = settings->autoReplyFirstMessage;
+	cfg.simulateTyping = settings->autoReplySimulateTyping;
+	cfg.typingDelayMs = settings->autoReplyTypingDelayMs;
+	cfg.sendingDelayMs = settings->autoReplySendingDelayMs;
+	cfg.rules = settings->autoReplyRules;
+	cfg.triggerWordsOnly = settings->autoReplyTriggerWordsOnly;
+	cfg.triggerWords = settings->autoReplyTriggerWords;
+	cfg.noReplyEnabled = settings->autoReplyNoReplyEnabled;
+	cfg.noReplyTimeoutMinutes = settings->autoReplyNoReplyTimeoutMinutes;
+	cfg.noReplyShortcut = settings->autoReplyNoReplyShortcut;
+	cfg.noReplyOncePerPeer = settings->autoReplyNoReplyOncePerPeer;
+	return cfg;
+}
+
+AutoReplyAccountConfig getAutoReplyConfigForSession(std::uint64_t sessionId) {
+	initialize();
+	if (const auto it = autoReplyConfigCache.find(sessionId);
+		it != autoReplyConfigCache.end()) {
+		return it->second;
+	}
+
+	auto cfg = legacyGlobalAutoReplyConfig(sessionId);
+	if (settings && !settings->autoReplyPerAccountSettings.isEmpty()) {
+		try {
+			const auto root = nlohmann::json::parse(
+				settings->autoReplyPerAccountSettings.toStdString());
+			const auto key = std::to_string(sessionId);
+			if (root.is_object() && root.contains(key) && root[key].is_object()) {
+				from_json(root[key], cfg);
+			}
+		} catch (...) {
+		}
+	}
+
+	autoReplyConfigCache[sessionId] = cfg;
+	return cfg;
+}
+
+void setAutoReplyConfigForSession(
+		std::uint64_t sessionId,
+		const AutoReplyAccountConfig &config) {
+	initialize();
 	if (!settings) {
 		return;
 	}
-	nlohmann::json json;
+	const auto key = std::to_string(sessionId);
+
+	nlohmann::json root = nlohmann::json::object();
 	try {
-		if (!settings->autoReplyEnabledAccounts.isEmpty()) {
-			json = nlohmann::json::parse(
-				settings->autoReplyEnabledAccounts.toStdString());
+		if (!settings->autoReplyPerAccountSettings.isEmpty()) {
+			auto parsed = nlohmann::json::parse(
+				settings->autoReplyPerAccountSettings.toStdString());
+			if (parsed.is_object()) {
+				root = std::move(parsed);
+			}
 		}
 	} catch (...) {
-		json = nlohmann::json::object();
+		root = nlohmann::json::object();
 	}
-	const auto key = std::to_string(sessionId);
-	json[key] = enabled;
-	settings->autoReplyEnabledAccounts = QString::fromStdString(json.dump());
-	if (enabled || json.empty()) {
-		settings->autoReplyEnabled = enabled;
+	root[key] = config;
+	settings->autoReplyPerAccountSettings = QString::fromStdString(root.dump());
+	autoReplyConfigCache[sessionId] = config;
+
+	// Keep legacy per-account enabled map synced for compatibility.
+	nlohmann::json enabledJson = nlohmann::json::object();
+	try {
+		if (!settings->autoReplyEnabledAccounts.isEmpty()) {
+			auto parsed = nlohmann::json::parse(
+				settings->autoReplyEnabledAccounts.toStdString());
+			if (parsed.is_object()) {
+				enabledJson = std::move(parsed);
+			}
+		}
+	} catch (...) {
+		enabledJson = nlohmann::json::object();
 	}
-	autoReplyEnabledReactive = enabled;
+	enabledJson[key] = config.enabled;
+	settings->autoReplyEnabledAccounts = QString::fromStdString(enabledJson.dump());
+
+	bool anyEnabled = config.enabled;
+	for (const auto &entry : enabledJson.items()) {
+		if (entry.value().is_boolean() && entry.value().get<bool>()) {
+			anyEnabled = true;
+			break;
+		}
+	}
+	settings->autoReplyEnabled = anyEnabled;
+	autoReplyEnabledReactive = config.enabled;
+}
+
+bool isAutoReplyActiveForSession(std::uint64_t sessionId) {
+	return getAutoReplyConfigForSession(sessionId).enabled;
+}
+
+void setAutoReplyEnabledForSession(std::uint64_t sessionId, bool enabled) {
+	auto cfg = getAutoReplyConfigForSession(sessionId);
+	cfg.enabled = enabled;
+	setAutoReplyConfigForSession(sessionId, cfg);
 }
 
 void set_showGhostToggleInTray(bool val) {

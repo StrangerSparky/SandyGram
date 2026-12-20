@@ -855,7 +855,7 @@ AutocompleteQuery ParseMentionHashtagBotCommandQuery(
 					result.query = text.mid(i - 1, position - fragmentPosition - i + 1);
 				}
 				return result;
-			} else if (text[i - 1] == '/') {
+			} else if (text[i - 1] == '/' || text[i - 1] == '.') {
 				if (!features.autocompleteCommands) {
 					return {};
 				}
